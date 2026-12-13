@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { RefreshCw } from 'lucide-react'
-import { cacheStats, clearCache } from '../lib/audioCache'
+import { Download, RefreshCw } from 'lucide-react'
+import { BYTES_PER_SECOND, cacheStats, cancelBulk, clearCache, downloadAll, freeSpace, isPersisted, useBulk, useCachedIds } from '../lib/audioCache'
 import { bySortedDesc, counts } from '../lib/library'
 import { signOut } from '../lib/pb'
 import { forgetLocal, library, setQuickSort, signedOut, sync, updateTake, useStore } from '../lib/store'
+import type { Kind, Take } from '../lib/types'
 import { BottomSheet } from './BottomSheet'
 import { TakeRow } from './Library'
 
@@ -20,9 +21,10 @@ export function Menu({ isOpen, onClose, onOpen }: { isOpen: boolean; onClose: ()
   const [showBinned, setShowBinned] = useState(false)
   const [confirmSignOut, setConfirmSignOut] = useState(false)
 
+  const cached = useCachedIds()
   useEffect(() => {
     if (isOpen) void cacheStats().then(setStats)
-  }, [isOpen])
+  }, [isOpen, cached])
 
   const binned = Object.values(lib.takes).filter((t) => t.kind === 'binned').sort(bySortedDesc)
 
@@ -83,11 +85,13 @@ export function Menu({ isOpen, onClose, onOpen }: { isOpen: boolean; onClose: ()
             <span className="count-badge">{c.binned}</span>
           </button>
 
+          <OfflineListening takes={Object.values(lib.takes)} isOpen={isOpen} />
+
           <div className="flex items-start justify-between gap-4">
             <span className="flex flex-col">
               <span className="font-semibold">Downloaded audio</span>
               <span className="text-sm text-ink-variant">
-                {stats ? `${stats.count} takes kept on this phone for offline listening${stats.bytes >= 1e6 ? `, about ${Math.round(stats.bytes / 1e6)} MB` : ''}.` : '…'}
+                {stats ? `${stats.count} takes kept on this phone for offline listening${stats.bytes >= 1e6 ? `, about ${mb(stats.bytes)}` : ''}.` : '…'}
               </span>
             </span>
             <button type="button" className="btn-outlined shrink-0 px-4 py-2" onClick={() => void clearCache().then(() => cacheStats().then(setStats))}>
@@ -118,5 +122,94 @@ export function Menu({ isOpen, onClose, onOpen }: { isOpen: boolean; onClose: ()
         </div>
       )}
     </BottomSheet>
+  )
+}
+
+function mb(bytes: number): string {
+  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`
+}
+
+const SCOPES: { kind: Kind; label: string }[] = [
+  { kind: 'song', label: 'Songs' },
+  { kind: 'idea', label: 'Ideas' },
+  { kind: 'inbox', label: 'Inbox' },
+]
+
+/** Downloads whole groups of takes so they play with no signal, e.g. on a flight. */
+function OfflineListening({ takes, isOpen }: { takes: Take[]; isOpen: boolean }) {
+  const cached = useCachedIds()
+  const bulk = useBulk()
+  const [scope, setScope] = useState<Kind[]>(['song', 'idea'])
+  const [persisted, setPersisted] = useState<boolean | null>(null)
+  const [free, setFree] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (!isOpen) return
+    void isPersisted().then(setPersisted)
+    void freeSpace().then(setFree)
+  }, [isOpen, bulk.running])
+
+  const inScope = takes.filter((t) => scope.includes(t.kind))
+  const missing = inScope.filter((t) => !cached.has(t.id))
+  const bytes = missing.reduce((n, t) => n + (t.duration || 0) * BYTES_PER_SECOND, 0)
+  const tooBig = free !== null && bytes > free
+  const toggle = (k: Kind) => setScope((s) => (s.includes(k) ? s.filter((x) => x !== k) : [...s, k]))
+  const count = (k: Kind) => takes.filter((t) => t.kind === k).length
+
+  return (
+    <div className="card flex flex-col gap-3 p-4">
+      <div className="flex flex-col">
+        <span className="font-semibold">Listen offline</span>
+        <span className="text-sm text-ink-variant">Download takes before a flight so they play with no signal. Notes, markers and sorting already work offline.</span>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {SCOPES.map(({ kind, label }) => (
+          <button key={kind} type="button" aria-pressed={scope.includes(kind)} className={`chip ${scope.includes(kind) ? 'chip-on' : ''}`} onClick={() => toggle(kind)} disabled={bulk.running}>
+            {label}
+            <span className="tabular-nums opacity-70">{count(kind)}</span>
+          </button>
+        ))}
+      </div>
+
+      {bulk.running ? (
+        <div className="flex flex-col gap-2">
+          <div className="h-2 overflow-hidden rounded-full bg-surface-variant" role="progressbar" aria-valuemin={0} aria-valuemax={bulk.total} aria-valuenow={bulk.done}>
+            <div className="h-full bg-accent transition-[width]" style={{ width: `${bulk.total ? (bulk.done / bulk.total) * 100 : 0}%` }} />
+          </div>
+          <div className="flex items-center justify-between gap-3 text-sm text-ink-variant tabular-nums">
+            <span>
+              Downloading {bulk.done} of {bulk.total}
+              {bulk.failed ? ` · ${bulk.failed} failed` : ''}. Keep Takes open.
+            </span>
+            <button type="button" className="btn-outlined shrink-0 px-4 py-2" onClick={cancelBulk}>
+              Stop
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2">
+          <p className="text-sm text-ink-variant tabular-nums">
+            {!inScope.length
+              ? 'Pick what to download.'
+              : !missing.length
+                ? `All ${inScope.length} are on this phone. Ready for the flight.`
+                : `${inScope.length - missing.length} of ${inScope.length} on this phone. ${missing.length} to download, about ${mb(bytes)}${free !== null ? ` (${mb(free)} free)` : ''}.`}
+          </p>
+          {tooBig && <p className="text-sm text-error">That’s more than the space this phone allows Takes. Pick fewer groups.</p>}
+          {bulk.message && <p className="text-sm text-ink-variant">{bulk.message}</p>}
+          {missing.length > 0 && (
+            <button type="button" className="btn-tonal self-start" onClick={() => void downloadAll(missing)}>
+              <Download size={16} /> Download {missing.length}
+            </button>
+          )}
+        </div>
+      )}
+
+      {persisted === false && (
+        <p className="text-xs text-ink-variant">
+          Open Takes from its home-screen icon to download. The phone may clear downloads if it runs low on space, so check here that everything is still downloaded before you board.
+        </p>
+      )}
+    </div>
   )
 }

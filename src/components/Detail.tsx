@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowLeft, Bookmark, FastForward, Pause, Play, Rewind, Trash2, X } from 'lucide-react'
+import { ArrowLeft, Bookmark, CircleCheck, Download, FastForward, Pause, Play, Rewind, Trash2, X } from 'lucide-react'
+import { download, useCachedIds } from '../lib/audioCache'
 import { clock, recordedLabel } from '../lib/format'
 import { songIndex } from '../lib/library'
 import { load, seek, skipBy, toggle, usePlayer } from '../lib/player'
@@ -59,7 +60,10 @@ export function Detail({ id, onBack, onOpenSong }: { id: string; onBack: () => v
         <button type="button" className="btn-icon" aria-label="Back" onClick={onBack}>
           <ArrowLeft size={18} />
         </button>
-        <span className="text-sm text-ink-variant">{recordedLabel(take.recorded_at)}</span>
+        <span className="flex items-center gap-3 text-sm text-ink-variant">
+          {recordedLabel(take.recorded_at)}
+          <OfflineState take={take} />
+        </span>
       </div>
 
       <TitleField take={take} />
@@ -257,5 +261,22 @@ function SongField({ take, onOpenSong }: { take: Take; onOpenSong: (id: string) 
         </div>
       )}
     </div>
+  )
+}
+
+function OfflineState({ take }: { take: Take }) {
+  const onPhone = useCachedIds().has(take.id)
+  const [busy, setBusy] = useState(false)
+  if (onPhone) {
+    return (
+      <span className="flex items-center gap-1">
+        <CircleCheck size={15} /> Downloaded
+      </span>
+    )
+  }
+  return (
+    <button type="button" className="flex items-center gap-1 font-bold text-accent disabled:opacity-50" disabled={busy} onClick={() => { setBusy(true); void download(take).finally(() => setBusy(false)) }}>
+      <Download size={15} /> {busy ? 'Downloading…' : 'Download'}
+    </button>
   )
 }

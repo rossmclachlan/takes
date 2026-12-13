@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
-import { ChevronRight, Pause, Play, Search, X } from 'lucide-react'
+import { ChevronRight, CircleCheck, Pause, Play, Search, X } from 'lucide-react'
+import { useCachedIds } from '../lib/audioCache'
 import { clock, shortDate } from '../lib/format'
 import { ideaGroups, songGroups, songIndex, songTakes, tagsByUse, unfiledSongTakes, type Group, type IdeaFilter } from '../lib/library'
 import { load, toggle, usePlayer } from '../lib/player'
@@ -92,19 +93,28 @@ export function Songs({ onOpen, onOpenSong }: { onOpen: (id: string) => void; on
 export function SongRow({ song, onOpen }: { song: Song; onOpen: () => void }) {
   const lib = useStore((s) => library(s))
   const takes = useMemo(() => songTakes(lib, song), [lib, song])
-  const best = takes[0]
+  const cached = useCachedIds()
+  const offline = useStore((s) => !s.reachable)
+  // Offline, play the best take that's on the phone.
+  const playable = offline ? takes.filter((t) => cached.has(t.id)) : takes
+  const best = playable[0]
+  const onPhone = takes.filter((t) => cached.has(t.id)).length
   const isCurrent = usePlayer((p) => takes.some((t) => t.id === p.takeId))
   const playing = usePlayer((p) => p.playing && takes.some((t) => t.id === p.takeId))
-  const sub = [`${takes.length} take${takes.length === 1 ? '' : 's'}`, song.notes ? `“${song.notes.split('\n')[0].slice(0, 60)}”` : ''].filter(Boolean)
+  const sub = [
+    `${takes.length} take${takes.length === 1 ? '' : 's'}`,
+    offline && onPhone < takes.length ? (onPhone ? `${onPhone} downloaded` : 'Not downloaded') : '',
+    song.notes ? `“${song.notes.split('\n')[0].slice(0, 60)}”` : '',
+  ].filter(Boolean)
 
   return (
-    <div className={`flex items-center gap-3 px-3 py-2.5 ${isCurrent ? 'bg-accent-container/50' : ''}`}>
+    <div className={`flex items-center gap-3 px-3 py-2.5 ${isCurrent ? 'bg-accent-container/50' : ''} ${offline && !onPhone ? 'opacity-50' : ''}`}>
       <button
         type="button"
         aria-label={playing ? `Pause ${song.title}` : `Play ${song.title}`}
         disabled={!best}
         className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-[1.5px] border-ink bg-sun text-ink disabled:opacity-40"
-        onClick={() => (isCurrent ? toggle() : best && void load(best, { autoplay: true, queue: takes.slice(1) }))}
+        onClick={() => (isCurrent ? toggle() : best && void load(best, { autoplay: true, queue: playable.slice(1) }))}
       >
         {playing ? <Pause size={17} /> : <Play size={17} className="ml-0.5" />}
       </button>
@@ -112,9 +122,14 @@ export function SongRow({ song, onOpen }: { song: Song; onOpen: () => void }) {
         <span className="truncate font-semibold text-ink">{song.title}</span>
         <span className="truncate text-xs text-ink-variant">{sub.join(' · ')}</span>
       </button>
+      {onPhone > 0 && onPhone === takes.length && <DownloadedMark />}
       <ChevronRight size={18} className="shrink-0 text-ink-variant" />
     </div>
   )
+}
+
+function DownloadedMark() {
+  return <CircleCheck size={15} className="shrink-0 text-ink-variant" aria-label="Downloaded" role="img" />
 }
 
 export function Ideas({ onOpen }: { onOpen: (id: string) => void }) {
@@ -195,6 +210,8 @@ export function TakeRow({ take, onOpen, queue = [], hideSong = false }: { take: 
   const playing = usePlayer((p) => p.takeId === take.id && p.playing)
   const song = useMemo(() => (take.kind !== 'inbox' ? songIndex(lib).get(take.id) : undefined), [lib, take.id, take.kind])
   const markerCount = Object.values(lib.markers).filter((m) => m.take === take.id).length
+  const onPhone = useCachedIds().has(take.id)
+  const offline = useStore((s) => !s.reachable)
   const sub = [
     song && !hideSong ? `#${songTakes(lib, song).findIndex((t) => t.id === take.id) + 1} in ${song.title}` : '',
     take.kind === 'idea' ? take.tags.map((id) => lib.tags[id] && `#${lib.tags[id].name}`).filter(Boolean).join(' ') : '',
@@ -204,7 +221,7 @@ export function TakeRow({ take, onOpen, queue = [], hideSong = false }: { take: 
   ].filter(Boolean)
 
   return (
-    <div className={`flex items-center gap-3 px-3 py-2.5 ${isCurrent ? 'bg-accent-container/50' : ''}`}>
+    <div className={`flex items-center gap-3 px-3 py-2.5 ${isCurrent ? 'bg-accent-container/50' : ''} ${offline && !onPhone ? 'opacity-50' : ''}`}>
       <button
         type="button"
         aria-label={playing ? `Pause ${take.title}` : `Play ${take.title}`}
@@ -217,7 +234,8 @@ export function TakeRow({ take, onOpen, queue = [], hideSong = false }: { take: 
         <span className="truncate font-semibold text-ink">{take.title}</span>
         <span className="truncate text-xs text-ink-variant">{sub.length ? sub.join(' · ') : shortDate(take.recorded_at)}</span>
       </button>
-      <span className="shrink-0 text-xs text-ink-variant tabular-nums">{clock(take.duration)}</span>
+      {onPhone && <DownloadedMark />}
+      <span className="shrink-0 text-xs text-ink-variant tabular-nums">{offline && !onPhone ? 'Not downloaded' : clock(take.duration)}</span>
     </div>
   )
 }

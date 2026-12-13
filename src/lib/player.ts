@@ -13,6 +13,8 @@ export interface PlayerState {
   queue: Take[]
 }
 
+const NOT_DOWNLOADED = 'Not downloaded, and the NAS can’t be reached.'
+
 let state: PlayerState = { takeId: '', playing: false, time: 0, duration: 0, loading: false, error: '', queue: [] }
 const listeners = new Set<() => void>()
 let audio: HTMLAudioElement | null = null
@@ -55,7 +57,11 @@ function el(): HTMLAudioElement {
     if (next) void load(next, { autoplay: true, queue: rest })
   })
   audio.addEventListener('error', () => {
-    if (audio!.src) setState({ loading: false, playing: false, error: 'This take could not be played.' })
+    if (!audio!.src) return
+    const offline = !navigator.onLine && audio!.src.startsWith('http')
+    setState({ loading: false, playing: false, error: offline ? NOT_DOWNLOADED : 'This take could not be played.' })
+    const [next, ...rest] = state.queue
+    if (offline && next) void load(next, { autoplay: true, queue: rest })
   })
   // Smooth progress while playing; timeupdate alone only fires a few times a second.
   const tick = () => {
@@ -94,7 +100,11 @@ export async function load(take: Take, opts: { autoplay?: boolean; queue?: Take[
       if ((take.duration || 0) < 600) void download(take)
     }
   } catch {
-    if (seq === loadSeq) setState({ loading: false, error: 'Not downloaded, and the NAS can’t be reached.' })
+    if (seq !== loadSeq) return
+    setState({ loading: false, error: NOT_DOWNLOADED })
+    // Playing a list offline: skip past takes that aren't on the phone.
+    const [next, ...rest] = opts.queue ?? []
+    if (opts.autoplay && next) void load(next, { autoplay: true, queue: rest })
     return
   }
   if (seq !== loadSeq) return
