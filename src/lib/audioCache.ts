@@ -62,6 +62,11 @@ async function fileToken(): Promise<string> {
   return token.value
 }
 
+/** Makes the next URL use a fresh token, after one was refused. */
+export function forgetToken() {
+  token = null
+}
+
 export async function remoteUrl(t: Take): Promise<string> {
   // Takes are stored slimmed, without collectionName, and getUrl returns '' without it.
   return pb.files.getUrl({ id: t.id, collectionName: 'demo_takes' }, t.audio, { token: await fileToken() })
